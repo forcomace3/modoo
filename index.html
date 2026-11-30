@@ -365,6 +365,12 @@
   .login.night .lg-foot{color:#B8BED3}
   .login.night .lg-foot a{color:#fff!important}
   html:has(.login.night),body:has(.login.night){background:#070B1F!important}
+  /* 건물 종합 관리 단계(직원 관리 고르기·누구로·비밀번호)도 같은 야경 */
+  #lgFac{width:100%;max-width:380px}
+  .login.night .lg-sec{color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.5)}
+  .login.night .lg-back{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.35);color:#fff}
+  .login.night #lgFac>div[style]{color:#C9CFE6!important;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+  .login.night .fac-go,.login.night .lg-card,.login.night .lg-form{box-shadow:0 8px 24px rgba(0,0,0,.35)}
 </style>
 <style>html.embed .hdr,html.embed .adbar,html.embed #homeBtn{display:none!important}html.embed .app{max-width:900px;padding-bottom:82px}html.embed .sheet{max-width:560px}@media(min-width:861px){html.embed .app{padding-bottom:20px}html.embed .nav{display:none!important}}</style>
 </head>
@@ -3473,6 +3479,6 @@ body{background:#E2E8F0}
 @media (min-width:700px){.overlay{align-items:center}.sheet{border-radius:20px!important;max-height:84vh;max-height:calc(100dvh - 48px)}}
 </style>
 
-<script>/* (11/30) 야경 배경 : 첫 화면일 때만 */(function(){var L=document.getElementById("v-login"),H=document.getElementById("lgHub");if(!L||!H)return;function f(){L.classList.toggle("night",!H.classList.contains("hide"));}f();try{new MutationObserver(f).observe(H,{attributes:true,attributeFilter:["class"]});}catch(e){}})();</script>
+<script>/* (11/30) 야경 배경 : 첫 화면 + 건물 종합 관리 단계 */(function(){var L=document.getElementById("v-login"),H=document.getElementById("lgHub");if(!L||!H)return;function f(){L.classList.add("night");}f();try{new MutationObserver(f).observe(H,{attributes:true,attributeFilter:["class"]});}catch(e){}})();</script>
 </body>
 </html>
