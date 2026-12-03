@@ -102,7 +102,7 @@ h1{font-size:18px;margin:6px 0 2px;}.sub{font-size:12px;color:#7A7A72;margin-bot
   var root=document.getElementById("root");
   fetch(API+"?api=approve&role="+ROLE+"&site="+encodeURIComponent(SITE_NAME)+"&t="+encodeURIComponent(TOKEN)).then(function(r){return r.json();}).then(function(j){
     if(!j.ok){root.innerHTML='<div class="bad">'+esc(j.error||"유효하지 않은 결재 링크입니다. 링크를 다시 확인해 주세요.")+'</div>';return;}
-    OTHER=j.otherName;ITEMS=j.items||[];DOCS=j.docs||[];
+    OTHER=j.otherName;ITEMS=j.items||[];DOCS=(j.docs||[]).filter(function(d){return String(d.doctype)!=="소독실시기록";});/* (12/3) 소독 관리대장 기록은 결재 목록에서 뺌 */
     root.innerHTML='<h1>'+esc(SITE_NAME)+' 결재</h1><div class="sub">'+esc(j.roleName)+' 결재 페이지 · 항목을 확인하고 승인 버튼을 누르세요.</div>'
       +'<div class="namebox"><label>결재자 이름</label><input id="nm" value="'+esc(j.roleName)+'"></div>'
       +'<div class="seg"><button id="segE" class="on">🧾 지출결의</button><button id="segD">📄 문서</button></div><div id="list"></div>';

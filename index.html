@@ -364,7 +364,7 @@
   .login.night .hub-q{color:#E2E6F5;text-shadow:0 1px 8px rgba(0,0,0,.5)}
   .login.night .lg-foot{color:#B8BED3}
   .login.night .lg-foot a{color:#fff!important}
-  html:has(.login.night),body:has(.login.night){background:#070B1F!important}
+  html:has(.login.night:not(.hide)),body:has(.login.night:not(.hide)){background:#070B1F!important}
   /* 건물 종합 관리 단계(직원 관리 고르기·누구로·비밀번호)도 같은 야경 */
   #lgFac{width:100%;max-width:380px}
   .login.night .lg-sec{color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.5)}
@@ -709,6 +709,7 @@
       <button class="fld-card" data-fld="task"><span class="fi">📋</span><b>업무 지시</b><small>근무자 배정 · 업무 지시</small></button>
       <button class="fld-card" data-fld="check"><span class="fi">✅</span><b>점검 일지</b><small>설비 일일 점검표</small></button>
       <button class="fld-card" data-fld="repair"><span class="fi">🔧</span><b>고장 접수·보수 이력</b><small>접수 → 배정 → 조치 완료</small></button>
+      <button class="fld-card hide" data-fld="dsf" id="fldDsf"><span class="fi">🧴</span><b>소독 관리대장</b><small>정기 소독 기록 · 증명서 보관</small></button>
       <button class="fld-card" data-fld="legal"><span class="fi">📅</span><b>법정 안전검사 일정</b><small>소방 · 승강기 · 전기안전</small></button>
     </div>
     <div class="hm-card hide" id="fldPanel"></div>
@@ -2220,6 +2221,224 @@
     repair:{t:"고장 접수·보수 이력",d:"민원 접수부터 작업 배정, 조치 완료까지 한 흐름으로 기록",items:["고장·민원 접수","작업자 배정과 진행 상태","조치 완료 사진과 수리비 정산"]},
     legal:{t:"법정 안전검사 일정",d:"소방 점검, 승강기 정기검사, 전기안전 점검 일정을 달력으로 관리",items:["검사 종류별 일정 등록","기한 전 알림","검사 결과 보관"]}
   };
+  /* ===== (12/3) 소독 관리대장 : 현장 관리 › 소독 관리대장 (본사 관리자) =====
+     홀수달 정기 소독을 회차별로 적고 소독증명서를 붙여 둔다 · 연간 현황표 인쇄 · 증명서 묶음 PDF
+     저장 : 문서(doc) 한 건 = 소독 한 회차 (doctype "소독실시기록") — docAdd / docUpdate / docAttach / delete 그대로 사용
+     문서·결재 목록에는 안 섞이게 docs 에서 떼어 dsfDocs 로 따로 둔다 */
+  var DSF_TYPE="소독실시기록",dsfDocs=[],dsfSt={y:new Date().getFullYear(),site:"",open:false};
+  var DSF_F=[["ym","회차"],["date","실시일"],["kind","종류"],["target","대상"],["by","실시자"],["workers","작업자"],["chem","약품"],["certNo","증명서번호"],["checker","확인자"],["note","비고"]];
+  var DSF_MONTHS=[1,3,5,7,9,11],DSF_BY="㈜포컴 (제112호)",DSF_DOW=["일","월","화","수","목","금","토"];
+  function dsfIs(d){return String(d&&d.doctype)===DSF_TYPE;}
+  function dsfSplit(force){var p=(docs||[]).filter(dsfIs);if(p.length||force){dsfDocs=p;docs=(docs||[]).filter(function(d){return !dsfIs(d);});}}
+  function dsfParse(d){
+    var o={id:String(d.id),site:String(d.site||""),atts:(d.attachments||[])};
+    String(d.body||"").split("\n").forEach(function(l){var m=/^■\s*([^:]+):\s*(.*)$/.exec(l);if(!m)return;var k=m[1].trim();DSF_F.forEach(function(f){if(f[1]===k)o[f[0]]=m[2].trim();});});
+    o.date=String(d.date||o.date||"").slice(0,10);
+    if(!/^\d{4}-\d{2}$/.test(o.ym||""))o.ym=o.date.slice(0,7);
+    return o;
+  }
+  function dsfBody(o){return DSF_F.filter(function(f){return String(o[f[0]]||"").trim();}).map(function(f){return "■ "+f[1]+": "+String(o[f[0]]).replace(/\s*\n\s*/g," ").trim();}).join("\n");}
+  function dsfSite(){if(!isAll())return curBuilding();if(!dsfSt.site||dsfSites().indexOf(dsfSt.site)<0)dsfSt.site=dsfSites()[0]||"";return dsfSt.site;}
+  function dsfSites(){var n=buildings().slice();dsfDocs.forEach(function(d){var s=String(d.site||"");if(s&&n.indexOf(s)<0)n.push(s);});return n;}
+  function dsfRecs(){var s=dsfSite();return dsfDocs.map(dsfParse).filter(function(r){return r.site===s;}).sort(function(a,b){return a.date<b.date?-1:(a.date>b.date?1:0);});}
+  function dsfLastVal(k,dflt){var a=dsfRecs();for(var i=a.length-1;i>=0;i--){if(String(a[i][k]||"").trim())return a[i][k];}return dflt;}
+  function dsfRec(id){return dsfDocs.map(dsfParse).filter(function(r){return r.id===String(id);})[0]||null;}
+  function dsfDay(iso){if(!/^\d{4}-\d{2}-\d{2}$/.test(iso||""))return "";var d=new Date(Number(iso.slice(0,4)),Number(iso.slice(5,7))-1,Number(iso.slice(8,10)));return fmtK(iso)+" ("+DSF_DOW[d.getDay()]+")";}
+  function dsfRows(y){
+    var recs=dsfRecs().filter(function(r){return r.ym.slice(0,4)===String(y);}),ms={},now=todayISO().slice(0,7);
+    DSF_MONTHS.forEach(function(m){ms[m]=1;});
+    recs.forEach(function(r){var m=Number(r.ym.slice(5,7));if(!ms[m])ms[m]=2;});
+    return Object.keys(ms).map(Number).sort(function(a,b){return a-b;}).map(function(m){
+      var ym=y+"-"+(m<10?"0":"")+m,rs=recs.filter(function(r){return r.ym===ym;});
+      return {m:m,ym:ym,extra:ms[m]===2,recs:rs,st:rs.length?"ok":(ym<now?"miss":(ym===now?"now":"plan"))};
+    });
+  }
+  function dsfCardSync(){var c=$("fldDsf");if(c)c.classList.toggle("hide",!isAdmin());if(!isAdmin())dsfSt.open=false;}
+  function dsfOpen(){
+    if(!isAdmin())return;
+    dsfSt.open=true;
+    document.querySelectorAll(".fld-card").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-fld")==="dsf");});
+    dsfDraw();
+    var p=$("fldPanel");p.classList.remove("hide");try{p.scrollIntoView({behavior:"smooth",block:"nearest"});}catch(e){}
+  }
+  function dsfDraw(){
+    var p=$("fldPanel");if(!p||!dsfSt.open||!isAdmin())return;
+    dsfSplit();
+    var y=dsfSt.y,site=dsfSite(),rows=dsfRows(y),sched=rows.filter(function(r){return !r.extra;});
+    var done=sched.filter(function(r){return r.recs.length;}).length,nrec=0,natt=0;
+    rows.forEach(function(r){r.recs.forEach(function(x){nrec++;if(x.atts.length)natt++;});});
+    var BD={ok:"✔ 실시",miss:"기록 없음",now:"이번 달 실시",plan:"예정"};
+    var h='<div style="font-size:16px;font-weight:800;color:#212D64">🧴 소독 관리대장</div>'+
+      '<div style="font-size:12.5px;color:#6A6A72;margin-top:4px;line-height:1.55">홀수달 정기 소독을 회차마다 적고 소독증명서를 붙여 두는 곳입니다.'+(isAll()?'':' · 🏢 '+esc(site))+'</div>';
+    if(isAll())h+='<div class="field" style="margin:10px 0 0"><label>건물</label><select id="dsfSiteSel">'+dsfSites().map(function(s){return '<option'+(s===site?' selected':'')+'>'+esc(s)+'</option>';}).join("")+'</select></div>';
+    h+='<div class="dsf-top"><span class="dsf-yr"><button data-dsf="y" data-k="-1" aria-label="이전 해">‹</button><b>'+y+'년</b><button data-dsf="y" data-k="1" aria-label="다음 해">›</button></span>'+
+      '<span class="dsf-sum">실시 '+done+'/'+sched.length+'회'+(nrec?' · 증명서 '+natt+'/'+nrec+'건 보관':'')+'</span></div>';
+    h+=rows.map(function(r){
+      var head='<div class="dsf-row '+r.st+'"><div class="dsf-m">'+r.m+'월</div><div class="dsf-b">';
+      if(!r.recs.length){
+        return head+'<div class="dsf-t"><span class="dsf-bd '+r.st+'">'+BD[r.st]+'</span>'+(r.st==="miss"?'소독 기록이 아직 없습니다':(r.st==="now"?'이번 달이 정기 소독 실시 달입니다':'정기 소독 예정'))+'</div>'+
+          '<div class="dsf-act"><button class="'+(r.st==="plan"?'':'pri')+'" data-dsf="new" data-k="'+r.ym+'">＋ 소독 기록하기</button></div></div></div>';
+      }
+      return head+r.recs.map(function(x,i){
+        var sub=[];if(x.workers)sub.push("작업 "+esc(x.workers));if(x.chem)sub.push("약품 "+esc(x.chem));if(x.certNo)sub.push("증명서 "+esc(x.certNo));if(x.checker)sub.push("확인 "+esc(x.checker));if(x.note)sub.push(esc(x.note));
+        return '<div'+(i?' style="margin-top:10px;padding-top:10px;border-top:1px dashed #E4E1D6"':'')+'><div class="dsf-t"><span class="dsf-bd ok">'+BD.ok+'</span>'+esc(dsfDay(x.date)||"실시일 없음")+(x.kind?' · '+esc(x.kind):'')+(r.extra?' <span class="dsf-bd plan">추가 회차</span>':'')+'</div>'+
+          (sub.length?'<div class="dsf-s">'+sub.join(" · ")+'</div>':'')+
+          '<div class="dsf-att">'+(x.atts.length?x.atts.map(function(a,k){return '<a href="#" data-dsf="open" data-k="'+esc(x.id)+'|'+k+'" title="'+esc(a.name||"")+'">📎 '+esc(a.name||("증명서 "+(k+1)))+'</a>';}).join(""):'<span class="dsf-bd warn">증명서를 아직 안 붙였어요</span>')+'</div>'+
+          '<div class="dsf-act"><button'+(x.atts.length?'':' class="pri"')+' data-dsf="att" data-k="'+esc(x.id)+'">📎 증명서 붙이기</button><button data-dsf="edit" data-k="'+esc(x.id)+'">수정</button></div></div>';
+      }).join("")+'</div></div>';
+    }).join("");
+    h+='<div class="dsf-foot"><button class="btn ghost" data-dsf="extra">＋ 다른 달 기록 추가</button><button class="btn ghost" data-dsf="print">🖨️ 연간 현황표 인쇄</button><button class="btn ghost" data-dsf="bundle">📚 증명서 묶음 PDF</button></div>'+
+      '<div class="dsf-note">· <b>연간 현황표</b>를 인쇄해 관리서식철 맨 앞에 두고, <b>증명서 묶음 PDF</b>를 뒤에 붙이면 한 해 소독 서류가 한 묶음이 됩니다.<br>· 지금은 본사 관리자 화면에서만 보입니다.</div>';
+    p.innerHTML=h;
+    var ss=$("dsfSiteSel");if(ss)ss.addEventListener("change",function(){dsfSt.site=ss.value;dsfDraw();});
+  }
+  async function dsfReload(){try{await cloudPull();}catch(e){toast("새로 불러오지 못했습니다: "+e.message);}dsfSplit();dsfDraw();}
+  function dsfB64(f){return new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result).split(",")[1]||"");};r.onerror=function(){rej(new Error("파일을 읽지 못했습니다"));};r.readAsDataURL(f);});}
+  async function dsfPack(files){
+    var out=[],tot=0;
+    for(var i=0;i<files.length;i++){var f=files[i];tot+=f.size;if(f.size>9.5*1024*1024||tot>9.5*1024*1024)throw new Error("파일이 너무 큽니다 (한 번에 10MB 이하)");
+      out.push({name:f.name,type:f.type||(/\.pdf$/i.test(f.name)?"application/pdf":"application/octet-stream"),dataB64:await dsfB64(f)});}
+    return out;
+  }
+  function dsfPick(cb){var inp=document.createElement("input");inp.type="file";inp.accept=".pdf,image/*";inp.multiple=true;inp.style.display="none";
+    inp.addEventListener("change",function(){var fs=[].slice.call(inp.files||[]);inp.remove();if(fs.length)cb(fs);});document.body.appendChild(inp);inp.click();}
+  function dsfAttach(id){
+    dsfPick(async function(fs){
+      if(fs.length>5){toast("한 번에 5개까지 붙일 수 있습니다");return;}
+      toast("올리는 중…");
+      try{await cloudPost({action:"docAttach",id:id,attachments:await dsfPack(fs)});toast("증명서 "+fs.length+"건을 붙였습니다");await dsfReload();}
+      catch(e){toast("실패: "+e.message);}
+    });
+  }
+  function dsfForm(ym,id){
+    if(!isAdmin())return;
+    var rec=id?dsfRec(id):null,pickYm=!rec&&!ym;
+    if(id&&!rec){toast("기록을 찾지 못했습니다. 새로고침해 주세요");return;}
+    var v=rec||{ym:ym||todayISO().slice(0,7),date:((ym||todayISO().slice(0,7))===todayISO().slice(0,7)?todayISO():""),kind:dsfLastVal("kind","살균·살충 소독"),target:dsfLastVal("target",dsfSite()),
+      by:dsfLastVal("by",DSF_BY),workers:"",chem:dsfLastVal("chem",""),certNo:"",checker:dsfLastVal("checker","관리소장"),note:""};
+    var keep=rec?rec.atts.slice():[],files=[];
+    function fv(k){return esc(v[k]||"");}
+    openSheet('<h3>🧴 '+(pickYm?'소독 기록 추가':Number(v.ym.slice(5,7))+'월 소독 '+(rec?'기록 수정':'기록'))+'</h3>'+
+      (pickYm?'<div class="field"><label>어느 달 회차인가요?</label><input type="month" id="dsfYm" value="'+fv("ym")+'"></div>':'')+
+      '<div class="field"><label>소독 실시일</label><input type="date" id="dsfDate" value="'+fv("date")+'"></div>'+
+      '<div class="field"><label>소독 종류</label><input id="dsfKind" value="'+fv("kind")+'" placeholder="살균·살충 소독"></div>'+
+      '<div class="field"><label>작업자 (선택)</label><input id="dsfWork" value="'+fv("workers")+'" placeholder="예) 홍길동 외 2명"></div>'+
+      '<div class="field"><label>소독증명서 (PDF · 사진)</label><div id="dsfFiles" class="dsf-files"></div><button class="mini" id="dsfPickBtn" style="margin-top:6px">＋ 파일 고르기</button></div>'+
+      '<details class="dsf-more"><summary>더 적기 (약품 · 증명서 번호 · 확인자 등)</summary>'+
+        '<div class="field"><label>사용 약품</label><input id="dsfChem" value="'+fv("chem")+'"></div>'+
+        '<div class="field"><label>증명서 번호</label><input id="dsfNo" value="'+fv("certNo")+'"></div>'+
+        '<div class="field"><label>확인자</label><input id="dsfChk" value="'+fv("checker")+'" placeholder="관리소장"></div>'+
+        '<div class="field"><label>대상 시설 · 면적</label><input id="dsfTgt" value="'+fv("target")+'" placeholder="예) 신흥본사사옥 (11,384.96㎡)"></div>'+
+        '<div class="field"><label>소독 실시자</label><input id="dsfBy" value="'+fv("by")+'"></div>'+
+        '<div class="field"><label>비고</label><input id="dsfNote" value="'+fv("note")+'"></div></details>'+
+      '<div class="err hide" id="dsfErr" style="margin:10px 0 0"></div>'+
+      '<div class="btns" style="margin-top:12px">'+(rec?'<button class="btn ghost" id="dsfDel" style="flex:0 0 auto;color:#B4332A">삭제</button>':'')+'<button class="btn ghost" id="dsfCancel">취소</button><button class="btn primary" id="dsfGo">저장</button></div>');
+    function drawFiles(){
+      var box=$("dsfFiles");if(!box)return;
+      box.innerHTML=(keep.length||files.length)?keep.map(function(a,i){return '<span class="dsf-chip">📎 '+esc(a.name||"증명서")+' <b data-rk="'+i+'" title="빼기">×</b></span>';}).join("")+
+        files.map(function(f,i){return '<span class="dsf-chip new">＋ '+esc(f.name)+' <b data-rf="'+i+'" title="빼기">×</b></span>';}).join(""):'<span style="font-size:12px;color:#9A9A90">아직 붙인 파일이 없습니다. 나중에 붙여도 됩니다.</span>';
+      box.querySelectorAll("[data-rk]").forEach(function(b){b.addEventListener("click",function(){keep.splice(Number(b.getAttribute("data-rk")),1);drawFiles();});});
+      box.querySelectorAll("[data-rf]").forEach(function(b){b.addEventListener("click",function(){files.splice(Number(b.getAttribute("data-rf")),1);drawFiles();});});
+    }
+    drawFiles();
+    $("dsfPickBtn").addEventListener("click",function(){dsfPick(function(fs){files=files.concat(fs);drawFiles();});});
+    $("dsfCancel").addEventListener("click",closeSheet);
+    if(rec)$("dsfDel").addEventListener("click",async function(){
+      if(!confirm("이 소독 기록을 삭제할까요?\n붙여 둔 증명서도 목록에서 함께 사라집니다."))return;
+      try{await cloudPost({action:"delete",kind:"doc",id:rec.id});closeSheet();toast("삭제했습니다");await dsfReload();}catch(e){toast("실패: "+e.message);}
+    });
+    $("dsfGo").addEventListener("click",async function(){
+      var er=$("dsfErr"),date=$("dsfDate").value,ymv=pickYm?$("dsfYm").value:v.ym;
+      function bad(m){er.textContent=m;er.classList.remove("hide");}
+      if(!/^\d{4}-\d{2}$/.test(ymv||""))return bad("어느 달 회차인지 골라 주세요.");
+      if(!date)return bad("소독 실시일을 넣어 주세요.");
+      var o={ym:ymv,date:date,kind:$("dsfKind").value.trim()||"살균·살충 소독",target:$("dsfTgt").value.trim(),by:$("dsfBy").value.trim(),workers:$("dsfWork").value.trim(),
+        chem:$("dsfChem").value.trim(),certNo:$("dsfNo").value.trim(),checker:$("dsfChk").value.trim(),note:$("dsfNote").value.trim()};
+      var title="정기 소독 · "+ymv.slice(0,4)+"년 "+Number(ymv.slice(5,7))+"월 ("+Number(date.slice(5,7))+"/"+Number(date.slice(8,10))+" 실시)";
+      var b=$("dsfGo");b.disabled=true;b.textContent="저장 중…";
+      try{
+        var atts=await dsfPack(files),site=rec?rec.site:dsfSite();
+        if(rec)await cloudPost({action:"docUpdate",id:rec.id,record:{date:date,doctype:DSF_TYPE,title:title,body:dsfBody(o),site:site},
+          keepAttachments:keep.map(function(a){return {name:a.name,url:a.url,id:a.id,type:a.type||""};}),attachments:atts});
+        else await cloudPost({action:"docAdd",record:{doctype:DSF_TYPE,date:date,title:title,body:dsfBody(o),site:site,createdBy:(SESS&&SESS.name)||"관리자"},attachments:atts});
+        closeSheet();toast("소독 기록을 저장했습니다");dsfSt.y=Number(ymv.slice(0,4));await dsfReload();
+      }catch(e){bad("실패: "+e.message);b.disabled=false;b.textContent="저장";}
+    });
+  }
+  // ----- 연간 현황표 (인쇄) -----
+  function dsfPrintDoc(){
+    var y=dsfSt.y,site=dsfSite(),rows=dsfRows(y),n=0;
+    var tr=rows.map(function(r){
+      if(!r.recs.length)return '<tr><td>'+r.m+'월</td><td colspan="6" class="none">'+(r.st==="miss"?"기록 없음":(r.st==="now"?"이번 달 실시":"예정"))+'</td><td></td></tr>';
+      return r.recs.map(function(x){n++;return '<tr><td>'+r.m+'월'+(r.extra?'<br><small>추가</small>':'')+'</td><td>'+esc(dsfDay(x.date))+'</td><td>'+esc(x.kind||"")+'</td><td>'+esc(x.workers||"")+'</td><td>'+esc(x.chem||"")+'</td><td>'+esc(x.certNo||"")+'</td><td>'+(x.atts.length?"보관 ("+x.atts.length+"건)":"없음")+'</td><td>'+esc(x.checker||"")+'</td></tr>';}).join("");
+    }).join("");
+    var css='*{box-sizing:border-box}body{font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:#111;margin:0;padding:18mm 14mm}h1{font-size:20pt;text-align:center;margin:0 0 6mm;letter-spacing:2px}'+
+      'table{width:100%;border-collapse:collapse}td,th{border:1px solid #333;padding:6px 6px;font-size:10pt;text-align:center;vertical-align:middle}th{background:#EEE;font-weight:700}'+
+      '.info th{width:22%}.info td{text-align:left}.sign{width:auto;margin:0 0 4mm auto}.sign th{width:22mm;padding:3px}.sign td{height:16mm;width:22mm}.none{color:#777}small{font-size:8pt;color:#555}'+
+      '.ft{margin-top:6mm;font-size:9pt;color:#444;display:flex;justify-content:space-between}@page{size:A4;margin:0}';
+    return '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>'+y+'년 정기 소독 실시 현황표</title><style>'+css+'</style></head><body>'+
+      '<table class="sign"><tr><th>담당</th><th>관리소장</th><th>본사</th></tr><tr><td></td><td></td><td></td></tr></table>'+
+      '<h1>'+y+'년 정기 소독 실시 현황표</h1>'+
+      '<table class="info" style="margin-bottom:5mm"><tr><th>시설명</th><td>'+esc(site)+'</td><th>실시 주기</th><td>2개월마다 1회 (홀수달)</td></tr>'+
+      '<tr><th>대상 시설 · 면적</th><td>'+esc(dsfLastVal("target",site))+'</td><th>소독 실시자</th><td>'+esc(dsfLastVal("by",DSF_BY))+'</td></tr></table>'+
+      '<table><tr><th style="width:9%">회차</th><th style="width:17%">실시일</th><th>소독 종류</th><th>작업자</th><th>사용 약품</th><th style="width:12%">증명서 번호</th><th style="width:12%">증명서</th><th style="width:11%">확인자</th></tr>'+tr+'</table>'+
+      '<div class="ft"><span>실시 '+n+'회 · 소독증명서 사본을 뒤에 붙여 보관</span><span>출력일 '+fmtK(todayISO())+' · '+esc(company())+'</span></div></body></html>';
+  }
+  function dsfPrint(){
+    var doc=dsfPrintDoc(),title=dsfSite()+" "+dsfSt.y+"년 소독 현황표";
+    if(APP){try{APP.printHtml(doc,title);}catch(e){toast("인쇄를 열지 못했습니다");}return;}
+    var old=$("dsfPrintFrame");if(old)old.remove();
+    var fr=document.createElement("iframe");fr.id="dsfPrintFrame";fr.style.cssText="position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";document.body.appendChild(fr);
+    var w=fr.contentWindow;w.document.open();w.document.write(doc);w.document.close();
+    setTimeout(function(){try{w.focus();w.print();}catch(e){toast("인쇄를 열지 못했습니다");}},250);
+  }
+  // ----- 증명서 묶음 PDF (그 해 증명서를 회차 순서대로 한 파일로) -----
+  function dsfLoadPdfLib(){return new Promise(function(res){if(window.PDFLib)return res(true);var sc=document.createElement("script");sc.src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js";sc.onload=function(){res(true);};sc.onerror=function(){res(false);};document.head.appendChild(sc);});}
+  async function dsfBundle(){
+    var y=dsfSt.y,list=[];dsfRows(y).forEach(function(r){r.recs.forEach(function(x){x.atts.forEach(function(a){list.push(a);});});});
+    if(!list.length){toast(y+"년에 붙여 둔 증명서가 없습니다");return;}
+    toast("증명서 "+list.length+"건을 묶는 중…");
+    if(!(await dsfLoadPdfLib())){toast("PDF 도구를 불러오지 못했습니다. 인터넷 연결을 확인해 주세요");return;}
+    try{
+      var P=window.PDFLib,out=await P.PDFDocument.create(),skip=0;
+      for(var i=0;i<list.length;i++){
+        var buf;try{var rs=await fetch(list[i].url);if(!rs.ok)throw new Error("x");buf=new Uint8Array(await rs.arrayBuffer());}catch(e){skip++;continue;}
+        try{
+          if(buf[0]===0x25&&buf[1]===0x50&&buf[2]===0x44&&buf[3]===0x46){
+            var src=await P.PDFDocument.load(buf,{ignoreEncryption:true});(await out.copyPages(src,src.getPageIndices())).forEach(function(pg){out.addPage(pg);});
+          }else if((buf[0]===0xFF&&buf[1]===0xD8)||(buf[0]===0x89&&buf[1]===0x50)){
+            var img=buf[0]===0xFF?await out.embedJpg(buf):await out.embedPng(buf),W=595.28,H=841.89,M=28,sc=Math.min((W-2*M)/img.width,(H-2*M)/img.height),pg=out.addPage([W,H]);
+            pg.drawImage(img,{x:(W-img.width*sc)/2,y:(H-img.height*sc)/2,width:img.width*sc,height:img.height*sc});
+          }else skip++;
+        }catch(e){skip++;}
+      }
+      if(!out.getPageCount()){toast("묶을 수 있는 증명서가 없습니다 (PDF·JPG·PNG만 묶습니다)");return;}
+      var name=("소독증명서_"+dsfSite()+"_"+y+"년").replace(/[\\\/\?\*\[\]:]/g,"_")+".pdf";
+      if(APP){APP.saveFile(await out.saveAsBase64(),name,"application/pdf");}
+      else{var u=URL.createObjectURL(new Blob([await out.save()],{type:"application/pdf"})),a=document.createElement("a");a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u);},4000);}
+      toast(skip?("묶음 PDF를 받았습니다 · "+skip+"건은 묶지 못했습니다"):"증명서 묶음 PDF를 받았습니다");
+    }catch(e){toast("실패: "+e.message);}
+  }
+  // ----- 연결 -----
+  (function(){
+    var c=$("fldDsf"),p=$("fldPanel");if(!c||!p)return;
+    document.querySelectorAll(".fld-card").forEach(function(b){b.addEventListener("click",function(){if(b.getAttribute("data-fld")==="dsf")dsfOpen();else dsfSt.open=false;});});
+    p.addEventListener("click",function(e){
+      var t=e.target&&e.target.closest?e.target.closest("[data-dsf]"):null;if(!t||!dsfSt.open)return;e.preventDefault();
+      var a=t.getAttribute("data-dsf"),k=t.getAttribute("data-k")||"";
+      if(a==="y"){dsfSt.y+=Number(k)||0;dsfDraw();}
+      else if(a==="new")dsfForm(k,"");
+      else if(a==="extra")dsfForm("","");
+      else if(a==="edit")dsfForm("",k);
+      else if(a==="att")dsfAttach(k);
+      else if(a==="open"){var q=k.split("|"),r=dsfRec(q[0]),at=r&&r.atts[Number(q[1])];if(at)openAttach(at);else toast("파일을 찾지 못했습니다. 새로고침해 주세요");}
+      else if(a==="print")dsfPrint();
+      else if(a==="bundle")dsfBundle();
+    });
+    var _ad=applyData;applyData=function(j){_ad(j);try{dsfSplit(true);dsfCardSync();if(dsfSt.open&&view==="field")dsfDraw();}catch(e){}};
+    var _sv=setView;setView=function(v){_sv(v);try{dsfSplit();dsfCardSync();}catch(e){}};
+    try{dsfSplit();dsfCardSync();}catch(e){}
+  })();
   function openField(k){var f=FLD[k];if(!f)return;document.querySelectorAll(".fld-card").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-fld")===k);});var p=$("fldPanel");p.innerHTML='<div style="font-size:16px;font-weight:800;color:#212D64">'+f.t+'<span class="fld-soon">준비 중</span></div><div style="font-size:13px;color:#6A6A72;margin-top:6px;line-height:1.6">'+f.d+'</div><ul class="fld-list">'+f.items.map(function(x){return "<li>"+x+"</li>";}).join("")+'</ul><div style="font-size:12px;color:#8A8A96;margin-top:10px">세부 기능은 차례로 추가됩니다.</div>';p.classList.remove("hide");try{p.scrollIntoView({behavior:"smooth",block:"nearest"});}catch(e){}}
   document.querySelectorAll(".fld-card").forEach(function(b){b.addEventListener("click",function(){openField(b.getAttribute("data-fld"));});});
   $("hmFieldGo").addEventListener("click",function(){setView("field");try{window.scrollTo(0,0);}catch(e){}});$("fldHome").addEventListener("click",function(){setView("home");});
@@ -3480,5 +3699,35 @@ body{background:#E2E8F0}
 </style>
 
 <script>/* (11/30) 야경 배경 : 첫 화면 + 건물 종합 관리 단계 */(function(){var L=document.getElementById("v-login"),H=document.getElementById("lgHub");if(!L||!H)return;function f(){L.classList.add("night");}f();try{new MutationObserver(f).observe(H,{attributes:true,attributeFilter:["class"]});}catch(e){}})();</script>
+<style id="dsf-1203">
+/* (12/3) 소독 관리대장 */
+.dsf-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 4px}
+.dsf-yr{display:inline-flex;align-items:center;gap:6px}
+.dsf-yr button{width:32px;height:32px;border-radius:50%;border:1px solid #D8D5C8;background:#fff;font-size:17px;line-height:1;cursor:pointer;font-family:inherit;color:#1C2A27}
+.dsf-yr b{font-size:16px;min-width:66px;text-align:center;color:#1C2A27}
+.dsf-sum{font-size:12.5px;color:#475569;font-weight:700;margin-left:auto}
+.dsf-row{display:flex;gap:12px;padding:12px 0;border-top:1px solid #EEECE4}
+.dsf-m{flex:0 0 46px;height:46px;border-radius:12px;font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center;background:#F1F1EC;color:#8A8A92}
+.dsf-row.ok .dsf-m{background:#E3F4EC;color:#1F7A4D}.dsf-row.miss .dsf-m{background:#FDECEA;color:#B4332A}.dsf-row.now .dsf-m{background:#FFF3D6;color:#8A5A00}
+.dsf-b{flex:1;min-width:0}
+.dsf-t{font-size:14px;font-weight:700;color:#1C2A27;line-height:1.6}
+.dsf-s{font-size:12px;color:#6A6A72;margin-top:2px;line-height:1.5}
+.dsf-bd{display:inline-block;font-size:11px;font-weight:800;border-radius:999px;padding:2px 8px;margin-right:6px;background:#F1F1EC;color:#8A8A92;vertical-align:1px}
+.dsf-bd.ok{background:#E3F4EC;color:#1F7A4D}.dsf-bd.miss{background:#FDECEA;color:#B4332A}.dsf-bd.now,.dsf-bd.warn{background:#FFF3D6;color:#8A5A00}
+.dsf-att{margin-top:6px;display:flex;flex-wrap:wrap;gap:6px}
+.dsf-att a{font-size:12px;font-weight:700;color:#2C6E9B;background:#EEF3F7;border-radius:8px;padding:5px 9px;text-decoration:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsf-att .dsf-bd{margin:0}
+.dsf-act{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+.dsf-act button{border:1px solid #D8D5C8;background:#fff;border-radius:9px;padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;color:#1C2A27}
+.dsf-act button.pri{background:#212D64;border-color:#212D64;color:#fff}
+.dsf-foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;padding-top:12px;border-top:1px solid #EEECE4}
+.dsf-foot .btn{flex:1 1 150px;padding:12px;font-size:13.5px}
+.dsf-note{font-size:12px;color:#8A8A96;margin-top:10px;line-height:1.65}
+.dsf-files{display:flex;flex-wrap:wrap;gap:6px}
+.dsf-chip{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;background:#EEF3F7;color:#2C6E9B;border-radius:8px;padding:5px 9px;max-width:100%;overflow:hidden}
+.dsf-chip.new{background:#E3F4EC;color:#1F7A4D}
+.dsf-chip b{cursor:pointer;font-size:14px;color:#8A8A92;padding:0 2px}
+.dsf-more{margin:2px 0 4px}.dsf-more summary{cursor:pointer;font-size:13px;font-weight:700;color:#475569;padding:8px 0}
+</style>
 </body>
 </html>
