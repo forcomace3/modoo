@@ -2466,8 +2466,24 @@
     return line.split(/\s*,\s*/).map(function(c){return c.trim();});
   }
   // 붙여 넣은 글 → 명단 (첫 줄에 번호가 없으면 제목 줄로 본다)
+  // 한 줄에 번호가 여러 개면 (쉼표·띄어쓰기로 이어 쓴 경우) 사람마다 한 줄로 나눈다. 엑셀(탭) 줄은 그대로
+  var BSM_PH=/(\+?82[-\s.]?)?0?1[016789][-\s.]?\d{3,4}[-\s.]?\d{4}/g;
+  function bsmLines(src){
+    var out=[];
+    String(src||"").split(/\r?\n/).forEach(function(l){
+      l=l.replace(/\s+$/,"");if(!l.trim())return;
+      var n=(l.match(BSM_PH)||[]).length;
+      if(l.indexOf("\t")>=0||n<2){out.push(l);return;}
+      var parts=l.split(/[,;，、]+/).map(function(x){return x.trim();}).filter(Boolean);
+      if(parts.length>1&&parts.every(function(x){return (x.match(BSM_PH)||[]).length===1;})){parts.forEach(function(x){out.push(x);});return;}
+      var last=0,m;BSM_PH.lastIndex=0;
+      while((m=BSM_PH.exec(l))){out.push(l.slice(last,m.index+m[0].length).replace(/^[\s,;，、]+/,"").trim());last=m.index+m[0].length;}
+      BSM_PH.lastIndex=0;
+    });
+    return out;
+  }
   function bsmParse(src){
-    var grid=String(src||"").split(/\r?\n/).map(function(l){return l.replace(/\s+$/,"");}).filter(function(l){return l.trim();}).map(bsmCells);
+    var grid=bsmLines(src).map(bsmCells);
     var heads=[],rows=[],seen={};
     if(grid.length&&!grid[0].some(function(c){return bsmPhone(c);})){heads=grid.shift().map(function(h){return String(h||"").replace(/[\[\]]/g,"").trim();});}
     var nameCol=-1,phoneCol=-1,cnt={};heads.forEach(function(h,i){if(nameCol<0&&/이름|성함|성명/.test(h))nameCol=i;if(phoneCol<0&&/휴대|핸드폰|연락처|전화|번호/.test(h))phoneCol=i;});
@@ -2477,7 +2493,7 @@
       var ni=nameCol;
       if(ni<0||ni===pi||!c[ni]){ni=-1;c.forEach(function(x,i){if(ni<0&&i!==pi&&x&&!/^[\d\s.\-]+$/.test(x))ni=i;});}
       var f={},k=0;
-      c.forEach(function(x,i){if(i===pi||i===ni)return;k++;var h=heads[i]||("항목"+k);if(!BSM_NAME.some(function(n){return n===h;}))f[h]=x;});
+      c.forEach(function(x,i){if(i===pi||i===ni||(!heads[i]&&!String(x||"").trim()))return;k++;var h=heads[i]||("항목"+k);if(!BSM_NAME.some(function(n){return n===h;}))f[h]=x;});
       var ph=pi>=0?bsmPhone(c[pi]):"",r={name:ni>=0?c[ni]:"",phone:ph,raw:pi>=0?c[pi]:"",f:f,bad:""};
       if(!ph)r.bad="번호 확인";else if(seen[ph])r.bad="중복";else seen[ph]=1;
       rows.push(r);
@@ -2506,7 +2522,7 @@
       '<div id="bsmAcct" class="bsm-acct">문자 서버 확인 중…</div>'+
       '<div class="bsm-from"><label for="bsmFrom">보내는 번호</label><input id="bsmFrom" type="tel" inputmode="numeric" placeholder="비워 두면 등록된 기본 번호"><div id="bsmFromNote" class="bsm-note"></div></div>'+
       '<div class="bsm-h">① 받는 사람</div>'+
-      '<textarea id="bsmSrc" class="bsm-ta" rows="4" placeholder="엑셀에서 이름·휴대폰 번호 칸을 복사해 여기에 붙여 넣으세요.&#10;맨 윗줄에 제목(이름, 휴대폰, 지원분야…)이 있으면 문구에 [지원분야] 처럼 쓸 수 있어요."></textarea>'+
+      '<textarea id="bsmSrc" class="bsm-ta" rows="4" placeholder="엑셀에서 이름·휴대폰 번호 칸을 복사해 붙여 넣거나, 번호만 쉼표로 이어 써도 됩니다.&#10;예) 010-1111-2222, 010-3333-4444&#10;맨 윗줄에 제목(이름, 휴대폰, 지원분야…)이 있으면 문구에 [지원분야] 처럼 쓸 수 있어요."></textarea>'+
       '<div class="bsm-row"><button class="mini" id="bsmFile">📂 엑셀 파일 올리기</button><button class="mini" id="bsmClear">명단 비우기</button></div>'+
       '<div id="bsmList"></div>'+
       '<div class="bsm-h">② 문자 내용</div><div id="bsmChips" class="bsm-chips"></div>'+
