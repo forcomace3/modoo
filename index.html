@@ -577,6 +577,7 @@
     <div class="hm-card" id="payAdmin" style="margin-bottom:12px"></div>
     <div class="empsum" id="empSummary"></div>
     <div class="siteinfo" id="empFormsCard" style="margin-top:12px"></div>
+    <button class="mini" id="bsmBtn" style="margin-top:12px">📱 단체 문자 보내기 · 엑셀 명단 (채용 안내 등)</button>
     <div class="segbar" id="empSeg" style="margin-top:12px">
       <button data-e="active" class="on">재직</button>
       <button data-e="joining">입사 예정</button>
@@ -2439,6 +2440,210 @@
     var _sv=setView;setView=function(v){_sv(v);try{dsfSplit();dsfCardSync();}catch(e){}};
     try{dsfSplit();dsfCardSync();}catch(e){}
   })();
+  /* ===== (12/4) 단체 문자 : 직원 화면 › 단체 문자 보내기 (본사 관리자) =====
+     엑셀 명단(이름·휴대폰·기타 칸)을 붙여 넣고, [성함] 같은 칸 이름을 넣은 문구를 사람마다 바꿔서 보낸다.
+     발송은 문자 서버(notify)의 smsTest 를 한 사람씩 부른다 (서버 수정 없음). 명단·번호는 화면에만 두고 저장하지 않는다. */
+  var bsmSt={src:"",rows:[],heads:[],text:"",idx:0,sent:{},sending:false,stop:false,acct:null,keep:false,testTo:"",confirm:false};
+  var BSM_NAME=["성함","이름","성명"];
+  function bsmUrl(){return String((cfg&&cfg.url)||API).trim().replace(/\/api\/?$/,"/notify");}
+  async function bsmPost(p){
+    p.tk=(SESS&&SESS.tk)||"";
+    var r=await fetch(bsmUrl(),{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(p)});
+    var j=await r.json();if(j.auth)throw new Error("다시 로그인해 주세요");return j;
+  }
+  function bsmPhone(v){
+    var d=String(v==null?"":v).replace(/\D/g,"");
+    if(/^82(1[016789]\d{7,8})$/.test(d))d="0"+d.slice(2);
+    if(/^1[016789]\d{7,8}$/.test(d))d="0"+d;          // 엑셀에서 앞의 0 이 빠진 번호
+    return /^01[016789]\d{7,8}$/.test(d)?d:"";
+  }
+  function bsmFmt(p){return p.length===11?p.slice(0,3)+"-"+p.slice(3,7)+"-"+p.slice(7):p.slice(0,3)+"-"+p.slice(3,6)+"-"+p.slice(6);}
+  function bsmCells(line){
+    if(line.indexOf("\t")>=0)return line.split("\t").map(function(c){return c.trim();});
+    var m=/(\+?82[-\s.]?)?0?1[016789][-\s.]?\d{3,4}[-\s.]?\d{4}/.exec(line);
+    if(m)return [line.slice(0,m.index).trim(),m[0],line.slice(m.index+m[0].length).trim()];
+    return line.split(/\s*,\s*/).map(function(c){return c.trim();});
+  }
+  // 붙여 넣은 글 → 명단 (첫 줄에 번호가 없으면 제목 줄로 본다)
+  function bsmParse(src){
+    var grid=String(src||"").split(/\r?\n/).map(function(l){return l.replace(/\s+$/,"");}).filter(function(l){return l.trim();}).map(bsmCells);
+    var heads=[],rows=[],seen={};
+    if(grid.length&&!grid[0].some(function(c){return bsmPhone(c);})){heads=grid.shift().map(function(h){return String(h||"").replace(/[\[\]]/g,"").trim();});}
+    var nameCol=-1,phoneCol=-1,cnt={};heads.forEach(function(h,i){if(nameCol<0&&/이름|성함|성명/.test(h))nameCol=i;if(phoneCol<0&&/휴대|핸드폰|연락처|전화|번호/.test(h))phoneCol=i;});
+    if(phoneCol<0){grid.forEach(function(c){for(var i=0;i<c.length;i++){if(bsmPhone(c[i])){cnt[i]=(cnt[i]||0)+1;break;}}});Object.keys(cnt).forEach(function(k){if(phoneCol<0||cnt[k]>cnt[phoneCol])phoneCol=Number(k);});}
+    grid.forEach(function(c){
+      var pi=phoneCol>=0&&c.length>phoneCol?phoneCol:-1;if(pi<0||(!bsmPhone(c[pi])&&!String(c[pi]||"").trim()))c.forEach(function(x,i){if(pi<0&&bsmPhone(x))pi=i;});
+      var ni=nameCol;
+      if(ni<0||ni===pi||!c[ni]){ni=-1;c.forEach(function(x,i){if(ni<0&&i!==pi&&x&&!/^[\d\s.\-]+$/.test(x))ni=i;});}
+      var f={},k=0;
+      c.forEach(function(x,i){if(i===pi||i===ni)return;k++;var h=heads[i]||("항목"+k);if(!BSM_NAME.some(function(n){return n===h;}))f[h]=x;});
+      var ph=pi>=0?bsmPhone(c[pi]):"",r={name:ni>=0?c[ni]:"",phone:ph,raw:pi>=0?c[pi]:"",f:f,bad:""};
+      if(!ph)r.bad="번호 확인";else if(seen[ph])r.bad="중복";else seen[ph]=1;
+      rows.push(r);
+    });
+    var keys=[];rows.forEach(function(r){Object.keys(r.f).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k);});});
+    return {rows:rows,heads:keys};
+  }
+  function bsmGood(){return bsmSt.rows.filter(function(r){return !r.bad;});}
+  function bsmTodo(){return bsmGood().filter(function(r){var s=bsmSt.sent[r.phone];return !(s&&s.ok);});}
+  // 문구의 [칸 이름] 을 그 사람 값으로 바꾼다. 명단에 없는 [..] 는 miss 에 모은다
+  function bsmRender(tpl,r,miss,empty){
+    return String(tpl||"").replace(/\[([^\[\]\n]{1,20})\]/g,function(all,k){
+      k=k.trim();var v=null;
+      if(BSM_NAME.indexOf(k)>=0)v=r?r.name:"";
+      else if(bsmSt.heads.indexOf(k)>=0)v=r?(r.f[k]||""):"";
+      if(v===null){if(miss&&miss.indexOf(k)<0)miss.push(k);return all;}
+      if(!v&&empty&&empty.indexOf(k)<0)empty.push(k);
+      return v;
+    });
+  }
+  function bsmBytes(s){var n=0;for(var i=0;i<s.length;i++)n+=s.charCodeAt(i)<128?1:2;return n;}
+  function bsmKind(b){return b<=90?"단문(SMS)":"장문(LMS)";}
+  function bsmOpen(){
+    if(!isAdmin())return;
+    var o=openSheet('<div class="lvh-top"><b style="font-size:16px">📱 단체 문자 보내기</b><button id="bsmX" aria-label="닫기">✕</button></div>'+
+      '<div id="bsmAcct" class="bsm-acct">문자 서버 확인 중…</div>'+
+      '<div class="bsm-h">① 받는 사람</div>'+
+      '<textarea id="bsmSrc" class="bsm-ta" rows="4" placeholder="엑셀에서 이름·휴대폰 번호 칸을 복사해 여기에 붙여 넣으세요.&#10;맨 윗줄에 제목(이름, 휴대폰, 지원분야…)이 있으면 문구에 [지원분야] 처럼 쓸 수 있어요."></textarea>'+
+      '<div class="bsm-row"><button class="mini" id="bsmFile">📂 엑셀 파일 올리기</button><button class="mini" id="bsmClear">명단 비우기</button></div>'+
+      '<div id="bsmList"></div>'+
+      '<div class="bsm-h">② 문자 내용</div><div id="bsmChips" class="bsm-chips"></div>'+
+      '<textarea id="bsmText" class="bsm-ta" rows="9" placeholder="안녕하세요, [성함]님. …"></textarea><div id="bsmInfo"></div>'+
+      '<div class="bsm-h">③ 미리보기</div><div id="bsmPrev"></div>'+
+      '<div class="bsm-h">④ 시험 발송 (선택)</div>'+
+      '<div class="bsm-row"><input id="bsmTestTo" type="tel" inputmode="numeric" placeholder="내 휴대폰 번호" style="flex:1.2"><button class="mini" id="bsmTestBtn">미리보기 문구로 시험</button></div>'+
+      '<div class="err hide" id="bsmErr"></div><div id="bsmAct" style="margin-top:14px"></div>');
+    o.querySelector(".sheet").classList.add("bsm-sheet");
+    $("bsmSrc").value=bsmSt.src;$("bsmText").value=bsmSt.text;$("bsmTestTo").value=bsmSt.testTo;
+    $("bsmX").addEventListener("click",closeSheet);
+    $("bsmSrc").addEventListener("input",function(){bsmSt.src=$("bsmSrc").value;bsmSt.confirm=false;bsmApply();});
+    $("bsmText").addEventListener("input",function(){bsmSt.text=$("bsmText").value;bsmSt.confirm=false;bsmDrawMsg();});
+    $("bsmTestTo").addEventListener("input",function(){bsmSt.testTo=$("bsmTestTo").value;});
+    $("bsmClear").addEventListener("click",function(){if(bsmSt.sending)return;bsmSt.src="";bsmSt.sent={};$("bsmSrc").value="";bsmApply();});
+    $("bsmFile").addEventListener("click",bsmPickFile);
+    $("bsmTestBtn").addEventListener("click",bsmTest);
+    $("bsmChips").addEventListener("click",function(e){var t=e.target.closest?e.target.closest("[data-ins]"):null;if(!t)return;var ta=$("bsmText"),s=ta.selectionStart==null?ta.value.length:ta.selectionStart,v="["+t.getAttribute("data-ins")+"]";
+      ta.value=ta.value.slice(0,s)+v+ta.value.slice(ta.selectionEnd==null?s:ta.selectionEnd);bsmSt.text=ta.value;ta.focus();try{ta.selectionStart=ta.selectionEnd=s+v.length;}catch(e2){}bsmDrawMsg();});
+    $("bsmPrev").addEventListener("click",function(e){var t=e.target.closest?e.target.closest("[data-pv]"):null;if(!t)return;var n=bsmGood().length;if(!n)return;bsmSt.idx=(bsmSt.idx+Number(t.getAttribute("data-pv"))+n)%n;bsmDrawMsg();});
+    $("bsmAct").addEventListener("click",function(e){var t=e.target.closest?e.target.closest("[data-ba]"):null;if(!t)return;var a=t.getAttribute("data-ba");
+      if(a==="ask"){bsmSt.confirm=true;bsmDrawAct();}else if(a==="no"){bsmSt.confirm=false;bsmDrawAct();}else if(a==="go")bsmSend();else if(a==="stop"){bsmSt.stop=true;bsmDrawAct();}else if(a==="copy")bsmCopy();});
+    $("bsmAct").addEventListener("change",function(e){if(e.target&&e.target.id==="bsmKeep"){bsmSt.keep=e.target.checked;bsmDrawAct();}});
+    bsmApply();bsmAcct();
+  }
+  async function bsmAcct(){
+    var el=$("bsmAcct");
+    try{var j=await bsmPost({action:"solapiCheck"});bsmSt.acct=j;}catch(e){bsmSt.acct={ok:false,error:e.message};}
+    el=$("bsmAcct");if(!el)return;var a=bsmSt.acct||{};
+    if(!a.senders||!a.senders.length){el.className="bsm-acct bad";el.textContent="⚠ 문자 서버에 등록된 발신번호를 확인하지 못했습니다."+(a.error||a.sendersError?" ("+(a.error||a.sendersError)+")":"");return;}
+    var money=(Number(a.balance)||0)+(Number(a.point)||0);
+    el.className="bsm-acct"+(money<100?" bad":"");
+    el.innerHTML="보내는 번호 <b>"+esc(a.senders[0])+"</b> · 답장도 이 번호로 옵니다<br>충전 잔액 <b>"+won(a.balance||0)+"원</b>"+(a.point?" · 포인트 "+won(a.point):"")+(money<100?" — <b>잔액이 부족하면 발송이 실패합니다. 솔라피에서 충전해 주세요.</b>":"");
+  }
+  function bsmApply(){
+    var p=bsmParse(bsmSt.src);bsmSt.rows=p.rows;bsmSt.heads=p.heads;if(bsmSt.idx>=bsmGood().length)bsmSt.idx=0;
+    bsmDrawList();bsmDrawMsg();
+  }
+  function bsmStat(r){
+    if(r.bad)return '<span style="color:#B4332A;font-weight:700">'+esc(r.bad)+'</span>';
+    var s=bsmSt.sent[r.phone];if(!s)return "";
+    return s.ok?'<span style="color:#1F7A4D;font-weight:700">✔ 보냄</span>':(s.wait?'보내는 중…':'<span style="color:#B4332A;font-weight:700" title="'+esc(s.err||"")+'">✖ '+esc(String(s.err||"실패").slice(0,24))+'</span>');
+  }
+  function bsmDrawList(){
+    var el=$("bsmList");if(!el)return;var rows=bsmSt.rows,good=bsmGood(),bad=rows.length-good.length;
+    if(!rows.length){el.innerHTML='<div class="bsm-note">아직 명단이 없습니다.</div>';return;}
+    el.innerHTML='<div class="bsm-sum">받는 사람 <b>'+good.length+'명</b>'+(bad?' · <span style="color:#B4332A">제외 '+bad+'명 (번호 확인·중복)</span>':'')+(bsmSt.heads.length?' · 쓸 수 있는 칸: '+bsmSt.heads.map(esc).join(", "):'')+'</div>'+
+      '<div class="bsm-tbl"><table><tbody>'+rows.map(function(r,i){var ex=Object.keys(r.f).map(function(k){return r.f[k];}).filter(Boolean).join(" · ");
+        return '<tr'+(r.bad?' class="x"':'')+'><td>'+(i+1)+'</td><td>'+esc(r.name||"(이름 없음)")+'</td><td>'+esc(r.phone?bsmFmt(r.phone):r.raw)+'</td><td>'+esc(ex)+'</td><td id="bsmS'+i+'">'+bsmStat(r)+'</td></tr>';}).join("")+'</tbody></table></div>';
+  }
+  function bsmCheck(){
+    var good=bsmGood(),miss=[],emptyN=0,emptyW=[],maxB=0;
+    good.forEach(function(r){var em=[],b=bsmBytes(bsmRender(bsmSt.text,r,miss,em));if(em.length){emptyN++;if(emptyW.length<5)emptyW.push((r.name||bsmFmt(r.phone))+"("+em.join(", ")+")");}if(b>maxB)maxB=b;});
+    if(!good.length)maxB=bsmBytes(bsmRender(bsmSt.text,null,miss,null));
+    return {miss:miss,emptyN:emptyN,emptyW:emptyW,maxB:maxB};
+  }
+  function bsmDrawMsg(){
+    var ch=$("bsmChips");if(!ch)return;
+    ch.innerHTML='<span class="bsm-cl">누르면 들어가요:</span><button data-ins="성함">[성함]</button>'+bsmSt.heads.map(function(h){return '<button data-ins="'+esc(h)+'">['+esc(h)+']</button>';}).join("");
+    var c=bsmCheck(),info=[];
+    if(bsmSt.text.trim())info.push('<span>'+bsmKind(c.maxB)+' · 가장 긴 문자 '+c.maxB+'바이트'+(c.maxB>2000?' — <b style="color:#B4332A">2,000바이트를 넘어 보낼 수 없습니다</b>':'')+'</span>');
+    if(c.miss.length)info.push('<span class="w">⚠ '+c.miss.map(function(k){return "["+esc(k)+"]";}).join(", ")+' 은(는) 명단에 없는 칸이라 글자 그대로 나갑니다. 문구를 직접 고쳐 주세요.</span>');
+    if(c.emptyN)info.push('<span class="w">⚠ '+c.emptyN+'명은 문구에 쓴 칸이 비어 있어 그 자리가 빈칸으로 나갑니다: '+esc(c.emptyW.join(", "))+(c.emptyN>c.emptyW.length?' 외':'')+'</span>');
+    $("bsmInfo").innerHTML=info.join("");
+    var good=bsmGood(),pv=$("bsmPrev");
+    if(!bsmSt.text.trim())pv.innerHTML='<div class="bsm-note">문자 내용을 쓰면 여기에 실제로 나갈 모습이 보입니다.</div>';
+    else{var r=good[bsmSt.idx]||null,t=bsmRender(bsmSt.text,r);
+      pv.innerHTML='<div class="bsm-pvh">'+(r?'<button data-pv="-1" aria-label="이전 사람">‹</button><span><b>'+esc(r.name||"(이름 없음)")+'</b> '+esc(bsmFmt(r.phone))+' · '+(bsmSt.idx+1)+'/'+good.length+'</span><button data-pv="1" aria-label="다음 사람">›</button>':'<span>명단을 넣으면 사람별로 볼 수 있습니다</span>')+'</div><div class="bsm-bub">'+esc(t).replace(/\n/g,"<br>")+'</div>';}
+    bsmDrawAct();
+  }
+  function bsmDrawAct(){
+    var el=$("bsmAct");if(!el)return;var S=bsmSt,good=bsmGood(),todo=bsmTodo(),c=bsmCheck(),done=good.length-todo.length,fail=good.filter(function(r){var s=S.sent[r.phone];return s&&!s.ok&&!s.wait;}).length;
+    if(S.sending){el.innerHTML='<div class="bsm-box"><b>보내는 중… '+done+' / '+good.length+'</b>'+(fail?' · 실패 '+fail:'')+'<div class="bsm-bar"><i style="width:'+Math.round(100*(done+fail)/Math.max(1,good.length))+'%"></i></div>'+
+      '<div class="btns" style="margin-top:10px"><button class="btn ghost" data-ba="stop"'+(S.stop?' disabled':'')+'>'+(S.stop?'멈추는 중…':'중지')+'</button></div><div class="bsm-note">이 창을 닫아도 발송은 계속됩니다.</div></div>';return;}
+    var res=(done||fail)?'<div class="bsm-box"><b style="color:#1F7A4D">✔ '+done+'명 보냄</b>'+(fail?' · <b style="color:#B4332A">✖ '+fail+'명 실패</b>':'')+(todo.length-fail>0?' · 아직 '+(todo.length-fail)+'명 남음':'')+
+      '<div class="btns" style="margin-top:8px"><button class="btn ghost" data-ba="copy" style="padding:10px;font-size:13px">결과 복사 (엑셀에 붙여 넣기)</button></div></div>':'';
+    var block="";
+    if(!good.length)block="받는 사람 명단을 넣어 주세요.";else if(!S.text.trim())block="문자 내용을 써 주세요.";else if(c.maxB>2000)block="문자가 너무 깁니다 (2,000바이트까지).";else if(!todo.length)block="명단의 모든 사람에게 보냈습니다.";
+    var keepBox=c.miss.length?'<label class="bsm-keep"><input type="checkbox" id="bsmKeep"'+(S.keep?' checked':'')+'> '+c.miss.map(function(k){return "["+esc(k)+"]";}).join(", ")+' 을(를) 글자 그대로 보냅니다</label>':'';
+    if(block){el.innerHTML=res+'<div class="bsm-note" style="text-align:center">'+block+'</div>';return;}
+    if(c.miss.length&&!S.keep){el.innerHTML=res+keepBox+'<div class="btns"><button class="btn primary" disabled style="opacity:.45">'+todo.length+'명에게 문자 보내기</button></div>';return;}
+    if(!S.confirm){el.innerHTML=res+keepBox+'<div class="btns"><button class="btn primary" data-ba="ask">'+todo.length+'명에게 문자 보내기'+(done?' (남은 사람)':'')+'</button></div>';return;}
+    var h=new Date().getHours(),night=(h>=21||h<8),a=S.acct||{};
+    el.innerHTML=res+'<div class="bsm-box"><b>'+todo.length+'명에게 '+bsmKind(c.maxB)+' 문자를 보냅니다.</b><div style="font-size:12.5px;color:#475569;margin-top:6px;line-height:1.6">'+
+      (a.senders&&a.senders[0]?'보내는 번호 '+esc(a.senders[0])+'<br>':'')+'보낸 문자는 되돌릴 수 없습니다. 미리보기에서 이름과 내용을 한 번 더 확인해 주세요.'+(night?'<br><b style="color:#B4332A">지금은 늦은 시간(밤 9시~아침 8시)입니다.</b>':'')+'</div>'+
+      '<div class="btns" style="margin-top:10px"><button class="btn ghost" data-ba="no">취소</button><button class="btn primary" data-ba="go">지금 보내기</button></div></div>';
+  }
+  function bsmRowStat(r){var i=bsmSt.rows.indexOf(r),c=$("bsmS"+i);if(c)c.innerHTML=bsmStat(r);}
+  async function bsmSend(){
+    var S=bsmSt;if(S.sending||!isAdmin())return;
+    var todo=bsmTodo(),tpl=S.text;if(!todo.length)return;
+    S.sending=true;S.stop=false;S.confirm=false;bsmDrawAct();
+    for(var i=0;i<todo.length&&!S.stop;i++){
+      var r=todo[i];S.sent[r.phone]={wait:true};bsmRowStat(r);
+      try{var j=await bsmPost({action:"smsTest",to:r.phone,text:bsmRender(tpl,r)});
+        S.sent[r.phone]=j&&j.ok?{ok:true}:{ok:false,err:(j&&(j.error||(j.failed&&j.failed[0]&&j.failed[0].msg)))||"실패"};
+      }catch(e){S.sent[r.phone]={ok:false,err:e.message||"연결 오류"};}
+      bsmRowStat(r);bsmDrawAct();
+      await new Promise(function(res){setTimeout(res,150);});
+    }
+    S.sending=false;S.stop=false;
+    var ok=bsmGood().filter(function(r){var s=S.sent[r.phone];return s&&s.ok;}).length,fail=bsmGood().filter(function(r){var s=S.sent[r.phone];return s&&!s.ok;}).length;
+    toast("문자 "+ok+"명 보냄"+(fail?" · 실패 "+fail+"명":""));
+    bsmDrawList();bsmDrawAct();bsmAcct();
+  }
+  async function bsmTest(){
+    var er=$("bsmErr"),to=bsmPhone($("bsmTestTo").value),r=bsmGood()[bsmSt.idx]||null;
+    function bad(m){er.textContent=m;er.classList.remove("hide");}
+    er.classList.add("hide");
+    if(!to)return bad("시험으로 받을 휴대폰 번호를 넣어 주세요.");
+    if(!bsmSt.text.trim())return bad("문자 내용을 먼저 써 주세요.");
+    var t=bsmRender(bsmSt.text,r);if(bsmBytes(t)>2000)return bad("문자가 너무 깁니다.");
+    var b=$("bsmTestBtn");b.disabled=true;b.textContent="보내는 중…";
+    try{var j=await bsmPost({action:"smsTest",to:to,text:t});if(j&&j.ok)toast("시험 문자를 보냈습니다");else bad("시험 발송 실패: "+((j&&(j.error||(j.failed&&j.failed[0]&&j.failed[0].msg)))||"알 수 없는 오류"));}
+    catch(e){bad("시험 발송 실패: "+e.message);}
+    b.disabled=false;b.textContent="미리보기 문구로 시험";bsmAcct();
+  }
+  function bsmCopy(){
+    var t=bsmSt.rows.map(function(r){var s=bsmSt.sent[r.phone];return [r.name,r.phone?bsmFmt(r.phone):r.raw,r.bad?("제외("+r.bad+")"):(s?(s.ok?"보냄":"실패 "+(s.err||"")):"안 보냄")].join("\t");}).join("\n");
+    if(APP){try{APP.copy(t);toast("결과를 복사했습니다");}catch(e){}return;}
+    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(function(){toast("결과를 복사했습니다");},function(){toast("복사하지 못했습니다");});else toast("복사하지 못했습니다");
+  }
+  function bsmPickFile(){
+    var inp=document.createElement("input");inp.type="file";inp.accept=".xlsx,.xls,.csv";inp.style.display="none";
+    inp.addEventListener("change",async function(){
+      var f=(inp.files||[])[0];inp.remove();if(!f)return;
+      toast("엑셀을 읽는 중…");
+      try{
+        if(!window.XLSX&&!(await loadXLSX()))throw new Error("엑셀 도구를 불러오지 못했습니다");
+        var wb=XLSX.read(new Uint8Array(await f.arrayBuffer()),{type:"array"}),ws=wb.Sheets[wb.SheetNames[0]];
+        var grid=XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:""});
+        bsmSt.src=grid.filter(function(r){return r.some(function(c){return String(c).trim();});}).map(function(r){return r.map(function(c){return String(c).replace(/[\t\r\n]+/g," ").trim();}).join("\t");}).join("\n");
+        bsmSt.sent={};if($("bsmSrc"))$("bsmSrc").value=bsmSt.src;bsmApply();
+        toast(bsmGood().length+"명을 읽었습니다");
+      }catch(e){toast("엑셀을 읽지 못했습니다: "+e.message);}
+    });
+    document.body.appendChild(inp);inp.click();
+  }
+  (function(){var b=$("bsmBtn");if(b)b.addEventListener("click",bsmOpen);})();
   function openField(k){var f=FLD[k];if(!f)return;document.querySelectorAll(".fld-card").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-fld")===k);});var p=$("fldPanel");p.innerHTML='<div style="font-size:16px;font-weight:800;color:#212D64">'+f.t+'<span class="fld-soon">준비 중</span></div><div style="font-size:13px;color:#6A6A72;margin-top:6px;line-height:1.6">'+f.d+'</div><ul class="fld-list">'+f.items.map(function(x){return "<li>"+x+"</li>";}).join("")+'</ul><div style="font-size:12px;color:#8A8A96;margin-top:10px">세부 기능은 차례로 추가됩니다.</div>';p.classList.remove("hide");try{p.scrollIntoView({behavior:"smooth",block:"nearest"});}catch(e){}}
   document.querySelectorAll(".fld-card").forEach(function(b){b.addEventListener("click",function(){openField(b.getAttribute("data-fld"));});});
   $("hmFieldGo").addEventListener("click",function(){setView("field");try{window.scrollTo(0,0);}catch(e){}});$("fldHome").addEventListener("click",function(){setView("home");});
@@ -3728,6 +3933,34 @@ body{background:#E2E8F0}
 .dsf-chip.new{background:#E3F4EC;color:#1F7A4D}
 .dsf-chip b{cursor:pointer;font-size:14px;color:#8A8A92;padding:0 2px}
 .dsf-more{margin:2px 0 4px}.dsf-more summary{cursor:pointer;font-size:13px;font-weight:700;color:#475569;padding:8px 0}
+</style>
+<style id="bsm-1204">
+/* (12/4) 단체 문자 */
+.bsm-sheet{max-width:520px}
+.bsm-acct{font-size:12.5px;line-height:1.6;color:#334155;background:#F1F5F9;border-radius:10px;padding:9px 12px;margin:6px 0 2px}
+.bsm-acct.bad{background:#FFF3D6;color:#7A4E00}
+.bsm-h{font-size:14px;font-weight:800;color:#212D64;margin:16px 0 6px}
+.bsm-ta{width:100%;border:1px solid #D8D5C8;border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.55;background:#FCFCFA;color:#1C2A27;font-family:inherit;resize:vertical}
+.bsm-row{display:flex;gap:8px;margin-top:6px}.bsm-row .mini{margin-top:0;flex:1;padding:10px;font-size:13px}
+.bsm-row input{border:1px solid #D8D5C8;border-radius:10px;padding:10px 12px;font-size:14px;background:#FCFCFA;font-family:inherit;min-width:0}
+.bsm-note{font-size:12px;color:#8A8A96;margin-top:6px;line-height:1.55}
+.bsm-sum{font-size:12.5px;color:#334155;margin:8px 0 4px;line-height:1.5}
+.bsm-tbl{max-height:190px;overflow:auto;border:1px solid #E4E1D6;border-radius:10px}
+.bsm-tbl table{width:100%;border-collapse:collapse;font-size:12.5px}
+.bsm-tbl td{padding:6px 8px;border-bottom:1px solid #F0EEE7;white-space:nowrap;text-align:left}
+.bsm-tbl td:first-child{color:#9A9A90;width:26px}.bsm-tbl td:nth-child(4){white-space:normal;color:#6A6A72}
+.bsm-tbl tr.x td{background:#FDF3F1;color:#9A9A90}
+.bsm-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
+.bsm-chips .bsm-cl{font-size:11.5px;color:#8A8A96}
+.bsm-chips button{border:1px solid #C9D2EE;background:#EEF1FB;color:#212D64;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
+#bsmInfo{font-size:12px;color:#475569;margin-top:5px;line-height:1.55}#bsmInfo span{display:block}#bsmInfo .w{color:#8A5A00;background:#FFF3D6;border-radius:8px;padding:6px 9px;margin-top:5px}
+.bsm-pvh{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;color:#475569;margin-bottom:6px}
+.bsm-pvh button{width:30px;height:30px;border-radius:50%;border:1px solid #D8D5C8;background:#fff;font-size:16px;cursor:pointer;font-family:inherit}
+.bsm-bub{background:#EEF3F7;border-radius:14px 14px 14px 4px;padding:12px 14px;font-size:13.5px;line-height:1.6;color:#1C2A27;word-break:break-all}
+.bsm-box{background:#F7F6F1;border:1px solid #E4E1D6;border-radius:12px;padding:12px 14px;margin-bottom:10px;font-size:13.5px}
+.bsm-bar{height:6px;background:#E4E1D6;border-radius:99px;margin-top:8px;overflow:hidden}.bsm-bar i{display:block;height:100%;background:#212D64}
+.bsm-keep{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#475569;margin-bottom:8px;line-height:1.5}
+.bsm-keep input{width:17px;height:17px;flex:0 0 auto;margin-top:1px}
 </style>
 </body>
 </html>
