@@ -2443,7 +2443,7 @@
   /* ===== (12/4) 단체 문자 : 직원 화면 › 단체 문자 보내기 (본사 관리자) =====
      엑셀 명단(이름·휴대폰·기타 칸)을 붙여 넣고, [성함] 같은 칸 이름을 넣은 문구를 사람마다 바꿔서 보낸다.
      발송은 문자 서버(notify)의 smsTest 를 한 사람씩 부른다 (서버 수정 없음). 명단·번호는 화면에만 두고 저장하지 않는다. */
-  var bsmSt={src:"",rows:[],heads:[],text:"",idx:0,sent:{},sending:false,stop:false,acct:null,keep:false,testTo:"",confirm:false};
+  var bsmSt={from:(function(){try{return localStorage.getItem("bsm_from")||"";}catch(e){return "";}})(),src:"",rows:[],heads:[],text:"",idx:0,sent:{},sending:false,stop:false,acct:null,keep:false,testTo:"",confirm:false};
   var BSM_NAME=["성함","이름","성명"];
   function bsmUrl(){return String((cfg&&cfg.url)||API).trim().replace(/\/api\/?$/,"/notify");}
   async function bsmPost(p){
@@ -2457,7 +2457,8 @@
     if(/^1[016789]\d{7,8}$/.test(d))d="0"+d;          // 엑셀에서 앞의 0 이 빠진 번호
     return /^01[016789]\d{7,8}$/.test(d)?d:"";
   }
-  function bsmFmt(p){return p.length===11?p.slice(0,3)+"-"+p.slice(3,7)+"-"+p.slice(7):p.slice(0,3)+"-"+p.slice(3,6)+"-"+p.slice(6);}
+  function bsmFrom(){return String(bsmSt.from||"").replace(/\D/g,"");}
+  function bsmFmt(p){if(/^02\d{7,8}$/.test(p))return "02-"+p.slice(2,p.length-4)+"-"+p.slice(-4);if(/^1[5-9]\d{6}$/.test(p))return p.slice(0,4)+"-"+p.slice(4);if(/^0[3-9]\d{8,9}$/.test(p))return p.slice(0,3)+"-"+p.slice(3,p.length-4)+"-"+p.slice(-4);if(!/^01/.test(p))return p;return p.length===11?p.slice(0,3)+"-"+p.slice(3,7)+"-"+p.slice(7):p.slice(0,3)+"-"+p.slice(3,6)+"-"+p.slice(6);}
   function bsmCells(line){
     if(line.indexOf("\t")>=0)return line.split("\t").map(function(c){return c.trim();});
     var m=/(\+?82[-\s.]?)?0?1[016789][-\s.]?\d{3,4}[-\s.]?\d{4}/.exec(line);
@@ -2503,6 +2504,7 @@
     if(!isAdmin())return;
     var o=openSheet('<div class="lvh-top"><b style="font-size:16px">📱 단체 문자 보내기</b><button id="bsmX" aria-label="닫기">✕</button></div>'+
       '<div id="bsmAcct" class="bsm-acct">문자 서버 확인 중…</div>'+
+      '<div class="bsm-from"><label for="bsmFrom">보내는 번호</label><input id="bsmFrom" type="tel" inputmode="numeric" placeholder="비워 두면 등록된 기본 번호"><div id="bsmFromNote" class="bsm-note"></div></div>'+
       '<div class="bsm-h">① 받는 사람</div>'+
       '<textarea id="bsmSrc" class="bsm-ta" rows="4" placeholder="엑셀에서 이름·휴대폰 번호 칸을 복사해 여기에 붙여 넣으세요.&#10;맨 윗줄에 제목(이름, 휴대폰, 지원분야…)이 있으면 문구에 [지원분야] 처럼 쓸 수 있어요."></textarea>'+
       '<div class="bsm-row"><button class="mini" id="bsmFile">📂 엑셀 파일 올리기</button><button class="mini" id="bsmClear">명단 비우기</button></div>'+
@@ -2514,11 +2516,12 @@
       '<div class="bsm-row"><input id="bsmTestTo" type="tel" inputmode="numeric" placeholder="내 휴대폰 번호" style="flex:1.2"><button class="mini" id="bsmTestBtn">미리보기 문구로 시험</button></div>'+
       '<div class="err hide" id="bsmErr"></div><div id="bsmAct" style="margin-top:14px"></div>');
     o.querySelector(".sheet").classList.add("bsm-sheet");
-    $("bsmSrc").value=bsmSt.src;$("bsmText").value=bsmSt.text;$("bsmTestTo").value=bsmSt.testTo;
+    $("bsmSrc").value=bsmSt.src;$("bsmText").value=bsmSt.text;$("bsmTestTo").value=bsmSt.testTo;$("bsmFrom").value=bsmSt.from;
     $("bsmX").addEventListener("click",closeSheet);
     $("bsmSrc").addEventListener("input",function(){bsmSt.src=$("bsmSrc").value;bsmSt.confirm=false;bsmApply();});
     $("bsmText").addEventListener("input",function(){bsmSt.text=$("bsmText").value;bsmSt.confirm=false;bsmDrawMsg();});
     $("bsmTestTo").addEventListener("input",function(){bsmSt.testTo=$("bsmTestTo").value;});
+    $("bsmFrom").addEventListener("input",function(){bsmSt.from=$("bsmFrom").value;bsmSt.confirm=false;try{localStorage.setItem("bsm_from",bsmSt.from);}catch(e){}bsmFromNote();bsmDrawAct();});
     $("bsmClear").addEventListener("click",function(){if(bsmSt.sending)return;bsmSt.src="";bsmSt.sent={};$("bsmSrc").value="";bsmApply();});
     $("bsmFile").addEventListener("click",bsmPickFile);
     $("bsmTestBtn").addEventListener("click",bsmTest);
@@ -2533,11 +2536,18 @@
   async function bsmAcct(){
     var el=$("bsmAcct");
     try{var j=await bsmPost({action:"solapiCheck"});bsmSt.acct=j;}catch(e){bsmSt.acct={ok:false,error:e.message};}
-    el=$("bsmAcct");if(!el)return;var a=bsmSt.acct||{};
+    el=$("bsmAcct");if(!el)return;var a=bsmSt.acct||{};bsmFromNote();
     if(!a.senders||!a.senders.length){el.className="bsm-acct bad";el.textContent="⚠ 문자 서버에 등록된 발신번호를 확인하지 못했습니다."+(a.error||a.sendersError?" ("+(a.error||a.sendersError)+")":"");return;}
     var money=(Number(a.balance)||0)+(Number(a.point)||0);
     el.className="bsm-acct"+(money<100?" bad":"");
-    el.innerHTML="보내는 번호 <b>"+esc(a.senders[0])+"</b> · 답장도 이 번호로 옵니다<br>충전 잔액 <b>"+won(a.balance||0)+"원</b>"+(a.point?" · 포인트 "+won(a.point):"")+(money<100?" — <b>잔액이 부족하면 발송이 실패합니다. 솔라피에서 충전해 주세요.</b>":"");
+    el.innerHTML="솔라피에 등록된 발신번호 <b>"+a.senders.map(esc).join(", ")+"</b><br>충전 잔액 <b>"+won(a.balance||0)+"원</b>"+(a.point?" · 포인트 "+won(a.point):"")+(money<100?" — <b>잔액이 부족하면 발송이 실패합니다. 솔라피에서 충전해 주세요.</b>":"");
+  }
+  function bsmFromNote(){
+    var el=$("bsmFromNote");if(!el)return;var f=bsmFrom(),a=bsmSt.acct||{};
+    if(!f){el.innerHTML="기본 번호"+(a.senders&&a.senders[0]?" <b>"+esc(a.senders[0])+"</b>":"")+"로 보냅니다. 답장도 이 번호로 옵니다.";return;}
+    if(!/^\d{8,11}$/.test(f)){el.innerHTML='<span style="color:#B4332A">번호를 다시 확인해 주세요.</span>';return;}
+    var mk=f.length>=8?f.slice(0,3)+"****"+f.slice(-4):f,reg=(a.senders||[]).indexOf(mk)>=0;
+    el.innerHTML=reg?'✔ 솔라피에 등록된 번호입니다. 답장도 이 번호로 옵니다.':'<span style="color:#8A5A00">⚠ 솔라피에 발신번호로 등록된 번호만 보낼 수 있어요. 등록되지 않았으면 발송이 실패합니다. 시험 발송으로 먼저 확인해 보세요.</span>';
   }
   function bsmApply(){
     var p=bsmParse(bsmSt.src);bsmSt.rows=p.rows;bsmSt.heads=p.heads;if(bsmSt.idx>=bsmGood().length)bsmSt.idx=0;
@@ -2582,14 +2592,14 @@
     var res=(done||fail)?'<div class="bsm-box"><b style="color:#1F7A4D">✔ '+done+'명 보냄</b>'+(fail?' · <b style="color:#B4332A">✖ '+fail+'명 실패</b>':'')+(todo.length-fail>0?' · 아직 '+(todo.length-fail)+'명 남음':'')+
       '<div class="btns" style="margin-top:8px"><button class="btn ghost" data-ba="copy" style="padding:10px;font-size:13px">결과 복사 (엑셀에 붙여 넣기)</button></div></div>':'';
     var block="";
-    if(!good.length)block="받는 사람 명단을 넣어 주세요.";else if(!S.text.trim())block="문자 내용을 써 주세요.";else if(c.maxB>2000)block="문자가 너무 깁니다 (2,000바이트까지).";else if(!todo.length)block="명단의 모든 사람에게 보냈습니다.";
+    if(bsmFrom()&&!/^\d{8,11}$/.test(bsmFrom()))block="보내는 번호를 다시 확인해 주세요.";else if(!good.length)block="받는 사람 명단을 넣어 주세요.";else if(!S.text.trim())block="문자 내용을 써 주세요.";else if(c.maxB>2000)block="문자가 너무 깁니다 (2,000바이트까지).";else if(!todo.length)block="명단의 모든 사람에게 보냈습니다.";
     var keepBox=c.miss.length?'<label class="bsm-keep"><input type="checkbox" id="bsmKeep"'+(S.keep?' checked':'')+'> '+c.miss.map(function(k){return "["+esc(k)+"]";}).join(", ")+' 을(를) 글자 그대로 보냅니다</label>':'';
     if(block){el.innerHTML=res+'<div class="bsm-note" style="text-align:center">'+block+'</div>';return;}
     if(c.miss.length&&!S.keep){el.innerHTML=res+keepBox+'<div class="btns"><button class="btn primary" disabled style="opacity:.45">'+todo.length+'명에게 문자 보내기</button></div>';return;}
     if(!S.confirm){el.innerHTML=res+keepBox+'<div class="btns"><button class="btn primary" data-ba="ask">'+todo.length+'명에게 문자 보내기'+(done?' (남은 사람)':'')+'</button></div>';return;}
     var h=new Date().getHours(),night=(h>=21||h<8),a=S.acct||{};
     el.innerHTML=res+'<div class="bsm-box"><b>'+todo.length+'명에게 '+bsmKind(c.maxB)+' 문자를 보냅니다.</b><div style="font-size:12.5px;color:#475569;margin-top:6px;line-height:1.6">'+
-      (a.senders&&a.senders[0]?'보내는 번호 '+esc(a.senders[0])+'<br>':'')+'보낸 문자는 되돌릴 수 없습니다. 미리보기에서 이름과 내용을 한 번 더 확인해 주세요.'+(night?'<br><b style="color:#B4332A">지금은 늦은 시간(밤 9시~아침 8시)입니다.</b>':'')+'</div>'+
+      '보내는 번호 '+(bsmFrom()?esc(bsmFmt(bsmFrom())):(a.senders&&a.senders[0]?esc(a.senders[0])+' (기본)':'기본 번호'))+'<br>'+'보낸 문자는 되돌릴 수 없습니다. 미리보기에서 이름과 내용을 한 번 더 확인해 주세요.'+(night?'<br><b style="color:#B4332A">지금은 늦은 시간(밤 9시~아침 8시)입니다.</b>':'')+'</div>'+
       '<div class="btns" style="margin-top:10px"><button class="btn ghost" data-ba="no">취소</button><button class="btn primary" data-ba="go">지금 보내기</button></div></div>';
   }
   function bsmRowStat(r){var i=bsmSt.rows.indexOf(r),c=$("bsmS"+i);if(c)c.innerHTML=bsmStat(r);}
@@ -2599,7 +2609,7 @@
     S.sending=true;S.stop=false;S.confirm=false;bsmDrawAct();
     for(var i=0;i<todo.length&&!S.stop;i++){
       var r=todo[i];S.sent[r.phone]={wait:true};bsmRowStat(r);
-      try{var j=await bsmPost({action:"smsTest",to:r.phone,text:bsmRender(tpl,r)});
+      try{var j=await bsmPost({action:"smsTest",to:r.phone,text:bsmRender(tpl,r),from:bsmFrom()});
         S.sent[r.phone]=j&&j.ok?{ok:true}:{ok:false,err:(j&&(j.error||(j.failed&&j.failed[0]&&j.failed[0].msg)))||"실패"};
       }catch(e){S.sent[r.phone]={ok:false,err:e.message||"연결 오류"};}
       bsmRowStat(r);bsmDrawAct();
@@ -2618,7 +2628,7 @@
     if(!bsmSt.text.trim())return bad("문자 내용을 먼저 써 주세요.");
     var t=bsmRender(bsmSt.text,r);if(bsmBytes(t)>2000)return bad("문자가 너무 깁니다.");
     var b=$("bsmTestBtn");b.disabled=true;b.textContent="보내는 중…";
-    try{var j=await bsmPost({action:"smsTest",to:to,text:t});if(j&&j.ok)toast("시험 문자를 보냈습니다");else bad("시험 발송 실패: "+((j&&(j.error||(j.failed&&j.failed[0]&&j.failed[0].msg)))||"알 수 없는 오류"));}
+    try{var j=await bsmPost({action:"smsTest",to:to,text:t,from:bsmFrom()});if(j&&j.ok)toast("시험 문자를 보냈습니다");else bad("시험 발송 실패: "+((j&&(j.error||(j.failed&&j.failed[0]&&j.failed[0].msg)))||"알 수 없는 오류"));}
     catch(e){bad("시험 발송 실패: "+e.message);}
     b.disabled=false;b.textContent="미리보기 문구로 시험";bsmAcct();
   }
@@ -3939,6 +3949,8 @@ body{background:#E2E8F0}
 .bsm-sheet{max-width:520px}
 .bsm-acct{font-size:12.5px;line-height:1.6;color:#334155;background:#F1F5F9;border-radius:10px;padding:9px 12px;margin:6px 0 2px}
 .bsm-acct.bad{background:#FFF3D6;color:#7A4E00}
+.bsm-from{margin-top:8px}.bsm-from label{display:block;font-size:12.5px;font-weight:700;color:#475569;margin-bottom:4px}
+.bsm-from input{width:100%;border:1px solid #D8D5C8;border-radius:10px;padding:10px 12px;font-size:15px;background:#FCFCFA;font-family:inherit}
 .bsm-h{font-size:14px;font-weight:800;color:#212D64;margin:16px 0 6px}
 .bsm-ta{width:100%;border:1px solid #D8D5C8;border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.55;background:#FCFCFA;color:#1C2A27;font-family:inherit;resize:vertical}
 .bsm-row{display:flex;gap:8px;margin-top:6px}.bsm-row .mini{margin-top:0;flex:1;padding:10px;font-size:13px}
